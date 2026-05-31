@@ -13,7 +13,13 @@ def plan_chapter(context: dict[str, Any]) -> dict[str, Any]:
     prompt = f"""
 CHAPTER_PLAN_JSON
 
-Use the context below to plan one chapter. Return only JSON with this shape:
+固定任务说明：
+你要根据小说上下文规划一个章节。
+必须使用中文填写所有 JSON 字段值。
+只返回 JSON，不要输出解释。
+不要包含历史章节全文。
+
+固定输出结构：
 {{
   "chapter_goal": "...",
   "characters": ["..."],
@@ -34,14 +40,12 @@ Use the context below to plan one chapter. Return only JSON with this shape:
   "constraints": ["..."]
 }}
 
-Do not include full prior chapter prose.
-
-Context:
+动态上下文：
 {format_context_for_prompt(context)}
 """.strip()
     response = call_llm(
         prompt,
-        system_prompt="You are a concise chapter planner for a novel-writing agent.",
+        system_prompt="你是小说创作 Agent 的章节规划器。请始终用中文输出。",
     )
     plan = extract_json_from_text(response)
     if not isinstance(plan, dict):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from graph_memory import (
@@ -25,6 +26,7 @@ EMPTY_FACTS = {
     "character_updates": [],
     "location_updates": [],
     "plot_threads": [],
+    "relations": [],
 }
 
 
@@ -35,8 +37,13 @@ def extract_facts_from_chapter(
     prompt = f"""
 FACT_EXTRACTION_JSON
 
-Extract only durable story facts from this chapter. Do not copy large prose
-passages. Return standard JSON with this exact top-level shape:
+固定任务说明：
+请从章节正文中抽取长期有效的故事事实。
+不要复制大段正文。
+请尽量使用中文填写字段值，状态字段可保留 introduced/progressed/resolved。
+返回标准 JSON，不要输出解释。
+
+固定输出结构：
 {{
   "new_events": [
     {{
@@ -70,17 +77,34 @@ passages. Return standard JSON with this exact top-level shape:
       "status": "introduced/progressed/resolved",
       "description": "说明"
     }}
+  ],
+  "relations": [
+    {{
+      "source": "源节点名称",
+      "target": "目标节点名称",
+      "relation_type": "RELATED_TO/REVEALS/FORESHADOWS/CAUSES/MOTIVATES/CONFLICTS_WITH/PROGRESSES",
+      "description": "为什么有关联",
+      "chapter": {chapter_number}
+    }}
   ]
 }}
 
-Chapter number: {chapter_number}
+固定多跳关系抽取规则：
+- 事件 REVEALS 知识
+- 知识 FORESHADOWS 伏笔
+- 角色 MOTIVATES 事件
+- 事件 PROGRESSES 伏笔
+- 知识 CONFLICTS_WITH 既有认知
+- 伏笔 RELATED_TO 人物目标
 
-Chapter content:
+动态章节编号：{chapter_number}
+
+动态章节正文：
 {chapter_content}
 """.strip()
     response = call_llm(
         prompt,
-        system_prompt="You extract compact novel continuity facts as JSON.",
+        system_prompt="你负责从中文小说正文中抽取简洁的连续性事实，并输出 JSON。",
     )
     try:
         parsed = extract_json_from_text(response)
@@ -115,11 +139,12 @@ def apply_facts_to_graph(novel_id: str, facts: dict[str, Any]) -> None:
         if not event_name:
             continue
         chapter_number = _as_int(event_data.get("chapter"))
+        time_point = _chapter_time_label(_as_text(event_data.get("time")), chapter_number)
         event = Event(
             id=f"chapter-{chapter_number}-{_slug(event_name)}",
             name=event_name,
             chapter_id=f"chapter-{chapter_number}",
-            time_point=_as_text(event_data.get("time")),
+            time_point=time_point,
             location=_as_text(event_data.get("location")),
             participants=_as_list(event_data.get("participants")),
             summary=_as_text(event_data.get("summary")),
@@ -146,13 +171,13 @@ def apply_facts_to_graph(novel_id: str, facts: dict[str, Any]) -> None:
 
         injury = _as_text(character_update.get("injury"))
         if injury:
-            knowledge_name = f"{character_name} status: {injury}"
+            knowledge_name = f"{character_name} 状态：{injury}"
             add_knowledge(knowledge_name, injury)
             add_relation(character_name, knowledge_name, "RELATED_TO")
 
         goal_change = _as_text(character_update.get("goal_change"))
         if goal_change:
-            knowledge_name = f"{character_name} goal change: {goal_change}"
+            knowledge_name = f"{character_name} 目标变化：{goal_change}"
             add_knowledge(knowledge_name, goal_change)
             add_relation(character_name, knowledge_name, "RELATED_TO")
 
@@ -173,6 +198,20 @@ def apply_facts_to_graph(novel_id: str, facts: dict[str, Any]) -> None:
         add_plot_thread(plot_thread)
         if status == "resolved":
             mark_plot_thread_resolved(thread_name, f"chapter-{chapter_number}")
+
+    for relation_data in facts.get("relations", []):
+        source = _as_text(relation_data.get("source"))
+        target = _as_text(relation_data.get("target"))
+        relation_type = _normalize_relation_type(
+            _as_text(relation_data.get("relation_type"))
+        )
+        if not source or not target or not relation_type:
+            continue
+        properties = {
+            "description": _as_text(relation_data.get("description")),
+            "chapter": _as_int(relation_data.get("chapter")),
+        }
+        add_relation(source, target, relation_type, _clean_properties(properties))
 
     save_graph(novel_id)
 
@@ -222,8 +261,22 @@ def _first_event_time(facts: dict[str, Any]) -> str:
     for event_data in facts.get("new_events", []):
         time_point = _as_text(event_data.get("time"))
         if time_point:
-            return time_point
+            chapter_number = _as_int(event_data.get("chapter"))
+            return _chapter_time_label(time_point, chapter_number)
     return ""
+
+
+def _chapter_time_label(time_point: str, chapter_number: int) -> str:
+    """Keep cross-chapter time labels specific, e.g. 第3章深夜 instead of 深夜."""
+    if not time_point:
+        return ""
+    if not chapter_number:
+        return time_point
+    if "章" in time_point or re.search(r"chapter[-_\s]*\d+", time_point, re.I):
+        return time_point
+    if re.search(r"\d", time_point) and any(marker in time_point for marker in ("日", "月", "年")):
+        return time_point
+    return f"第{chapter_number}章{time_point}"
 
 
 def _first_plot_chapter(facts: dict[str, Any]) -> int:
@@ -232,3 +285,27 @@ def _first_plot_chapter(facts: dict[str, Any]) -> int:
         if chapter:
             return chapter
     return 0
+
+
+def _normalize_relation_type(value: str) -> str:
+    if not value:
+        return ""
+    normalized = value.strip().upper().replace(" ", "_").replace("-", "_")
+    aliases = {
+        "揭示": "REVEALS",
+        "暗示": "FORESHADOWS",
+        "导致": "CAUSES",
+        "推动": "PROGRESSES",
+        "激励": "MOTIVATES",
+        "矛盾": "CONFLICTS_WITH",
+        "相关": "RELATED_TO",
+    }
+    return aliases.get(normalized, aliases.get(value, normalized))
+
+
+def _clean_properties(properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in properties.items()
+        if value not in ("", 0, None)
+    }

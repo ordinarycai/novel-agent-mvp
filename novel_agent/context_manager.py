@@ -15,7 +15,10 @@ from storage import (
 
 
 def build_context_for_chapter(
-    novel_id: str, chapter_number: int, related_entities: list[str] | None = None
+    novel_id: str,
+    chapter_number: int,
+    related_entities: list[str] | None = None,
+    graph_depth: int | None = None,
 ) -> dict[str, Any]:
     """Build prompt context for planning or writing one chapter."""
     novel = get_novel(novel_id)
@@ -29,7 +32,7 @@ def build_context_for_chapter(
     load_graph(novel_id)
     graph_contexts = []
     for entity_name in related_entities or []:
-        graph_contexts.append(get_related_context(entity_name, depth=2))
+        graph_contexts.append(get_related_context(entity_name, depth=graph_depth))
 
     chapter_id = chapter.id if chapter else f"{novel_id}-chapter-{chapter_number}"
     chapter_events = get_events_by_chapter(chapter_id)
@@ -62,7 +65,7 @@ def build_context_for_chapter(
         "consistency_checks": [
             {
                 "status": "not_run",
-                "message": "Consistency checker is not implemented yet.",
+                "message": "一致性检查将在章节生成后执行。",
             }
         ],
     }
@@ -75,12 +78,12 @@ def format_context_for_prompt(context: dict[str, Any]) -> str:
     if novel:
         lines.extend(
             [
-                "# Novel",
-                f"Title: {novel['title']}",
-                f"Genre: {novel['genre']}",
-                f"Style: {novel['style']}",
-                f"POV: {novel['pov']}",
-                f"Description: {novel['description']}",
+                "# 小说设定",
+                f"标题：{novel['title']}",
+                f"类型：{novel['genre']}",
+                f"风格：{novel['style']}",
+                f"视角：{novel['pov']}",
+                f"简介：{novel['description']}",
                 "",
             ]
         )
@@ -88,43 +91,43 @@ def format_context_for_prompt(context: dict[str, Any]) -> str:
     chapter = context.get("chapter")
     lines.extend(
         [
-            "# Current Chapter",
-            f"Number: {context['chapter_number']}",
-            f"Title: {chapter['title'] if chapter else 'Untitled'}",
-            f"Outline: {context.get('chapter_outline') or 'No outline saved.'}",
+            "# 当前章节",
+            f"编号：{context['chapter_number']}",
+            f"标题：{chapter['title'] if chapter else '未命名'}",
+            f"大纲：{context.get('chapter_outline') or '尚未保存大纲。'}",
             "",
         ]
     )
 
-    lines.append("# Recent Summaries")
+    lines.append("# 近期章节摘要")
     recent_summaries = context.get("recent_summaries") or []
     if recent_summaries:
         for summary in recent_summaries:
             lines.append(
-                f"- Chapter {summary['chapter_number']} {summary['title']}: "
+                f"- 第 {summary['chapter_number']} 章 {summary['title']}："
                 f"{summary['summary']}"
             )
     else:
-        lines.append("- No prior summaries.")
+        lines.append("- 暂无前文摘要。")
     lines.append("")
 
-    lines.append("# Graph Memory")
+    lines.append("# 图结构记忆")
     graph_contexts = context.get("graph_contexts") or []
     if graph_contexts:
         for graph_context in graph_contexts:
             lines.append(graph_context["text"])
     else:
-        lines.append("- No related graph entities requested.")
+        lines.append("- 暂无指定的相关图实体。")
 
     chapter_events = context.get("chapter_events") or []
     if chapter_events:
         lines.append("")
-        lines.append("# Chapter Events")
+        lines.append("# 章节事件")
         for event in chapter_events:
             lines.append(f"- {event['name']}: {event.get('summary', '')}")
 
     lines.append("")
-    lines.append("# Consistency Checks")
+    lines.append("# 一致性检查")
     for check in context.get("consistency_checks", []):
         lines.append(f"- {check['status']}: {check['message']}")
 

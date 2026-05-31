@@ -15,6 +15,35 @@ from schemas import Character, Event, Location, PlotThread
 
 GRAPH_DIR = Path("data/graphs")
 
+NODE_TYPE_LABELS = {
+    "Character": "角色",
+    "Location": "地点",
+    "Event": "事件",
+    "TimePoint": "时间点",
+    "Chapter": "章节",
+    "PlotThread": "伏笔/支线",
+    "Knowledge": "知识",
+}
+
+RELATION_TYPE_LABELS = {
+    "PARTICIPATED_IN": "参与",
+    "HAPPENED_AT": "发生时间",
+    "HAPPENED_IN": "发生地点",
+    "BELONGS_TO_CHAPTER": "所属章节",
+    "LOCATED_AT": "位于",
+    "KNOWS": "知道",
+    "INTRODUCED_IN": "引入于",
+    "RESOLVED_IN": "回收于",
+    "RELATED_TO": "相关",
+    "REVEALS": "揭示",
+    "FORESHADOWS": "暗示",
+    "CAUSES": "导致",
+    "MOTIVATES": "驱动",
+    "CONFLICTS_WITH": "矛盾于",
+    "PROGRESSES": "推进",
+    "SUPPORTS": "支持",
+}
+
 _graph: nx.MultiDiGraph | None = None
 _current_novel_id: str | None = None
 
@@ -25,9 +54,14 @@ def load_graph(novel_id: str) -> nx.MultiDiGraph:
 
     graph_path = _graph_path(novel_id)
     if graph_path.exists():
-        with graph_path.open("r", encoding="utf-8") as file:
-            data = json.load(file)
-        _graph = json_graph.node_link_graph(data, directed=True, multigraph=True)
+        try:
+            with graph_path.open("r", encoding="utf-8") as file:
+                data = json.load(file)
+            if "links" not in data and "edges" in data:
+                data["links"] = data["edges"]
+            _graph = json_graph.node_link_graph(data, directed=True, multigraph=True)
+        except json.JSONDecodeError:
+            _graph = nx.MultiDiGraph()
     else:
         _graph = nx.MultiDiGraph()
 
@@ -99,11 +133,11 @@ def add_plot_thread(plot_thread: PlotThread) -> None:
     graph.add_node(plot_thread.name, **data)
 
     if plot_thread.introduced_chapter is not None:
-        chapter_id = str(plot_thread.introduced_chapter)
+        chapter_id = _chapter_node_id(plot_thread.introduced_chapter)
         _ensure_node(chapter_id, "Chapter", name=chapter_id)
         add_relation(plot_thread.name, chapter_id, "INTRODUCED_IN")
     if plot_thread.resolved_chapter is not None:
-        chapter_id = str(plot_thread.resolved_chapter)
+        chapter_id = _chapter_node_id(plot_thread.resolved_chapter)
         _ensure_node(chapter_id, "Chapter", name=chapter_id)
         add_relation(plot_thread.name, chapter_id, "RESOLVED_IN")
 
@@ -144,8 +178,12 @@ def add_relation(
     graph.add_edge(source_id, target_id, **edge_data)
 
 
-def get_related_context(entity_name: str, depth: int = 2) -> dict[str, Any]:
-    """Return prompt-friendly context near an entity."""
+def get_related_context(entity_name: str, depth: int | None = None) -> dict[str, Any]:
+    """Return prompt-friendly context near an entity.
+
+    When depth is None, return the full connected component around the entity so
+    multi-hop story facts can chain together without an artificial cutoff.
+    """
     graph = _get_graph()
     center = _resolve_node(entity_name)
     if center is None:
@@ -153,12 +191,19 @@ def get_related_context(entity_name: str, depth: int = 2) -> dict[str, Any]:
             "entity": entity_name,
             "nodes": [],
             "relations": [],
-            "text": f"No graph context found for {entity_name}.",
+            "text": f"未找到 {entity_name} 的图记忆上下文。",
         }
 
     undirected = graph.to_undirected()
-    distances = nx.single_source_shortest_path_length(undirected, center, cutoff=depth)
-    node_ids = set(distances)
+    if depth is None:
+        node_ids = nx.node_connected_component(undirected, center)
+    else:
+        distances = nx.single_source_shortest_path_length(
+            undirected,
+            center,
+            cutoff=depth,
+        )
+        node_ids = set(distances)
 
     nodes = [_prompt_node(node_id, graph.nodes[node_id]) for node_id in node_ids]
     relations = []
@@ -182,15 +227,29 @@ def get_related_context(entity_name: str, depth: int = 2) -> dict[str, Any]:
                     "properties": _edge_properties(edge_data),
                 }
             )
+    relations = sorted(
+        relations,
+        key=lambda relation: (
+            str(relation["source"]),
+            str(relation["relation_type"]),
+            str(relation["target"]),
+            json.dumps(relation["properties"], ensure_ascii=False, sort_keys=True),
+        ),
+    )
 
-    lines = [f"Graph context for {center}:"]
+    lines = [f"{center} 的图记忆上下文："]
     for node in sorted(nodes, key=lambda item: (item["type"], item["name"])):
         detail = node.get("description") or node.get("summary") or node.get("status") or ""
-        lines.append(f"- {node['type']} {node['name']}: {detail}".rstrip())
+        node_type = NODE_TYPE_LABELS.get(node["type"], node["type"])
+        lines.append(f"- {node_type} {_display_name(node['name'])}：{detail}".rstrip())
     for relation in relations:
+        relation_type = RELATION_TYPE_LABELS.get(
+            relation["relation_type"], relation["relation_type"]
+        )
         lines.append(
             "- "
-            f"{relation['source']} --{relation['relation_type']}--> {relation['target']}"
+            f"{_display_name(relation['source'])} --{relation_type}--> "
+            f"{_display_name(relation['target'])}"
         )
 
     return {
@@ -330,6 +389,19 @@ def _edge_properties(edge_data: dict[str, Any]) -> dict[str, Any]:
         for key, value in edge_data.items()
         if key != "relation_type" and _is_prompt_safe(value)
     }
+
+
+def _display_name(name: str) -> str:
+    if name.startswith("chapter-") and name.removeprefix("chapter-").isdigit():
+        return f"第 {name.removeprefix('chapter-')} 章"
+    return name
+
+
+def _chapter_node_id(chapter: int | str) -> str:
+    chapter_text = str(chapter)
+    if chapter_text.startswith("chapter-"):
+        return chapter_text
+    return f"chapter-{chapter_text}"
 
 
 def _dedupe_edges(graph: nx.MultiDiGraph) -> None:

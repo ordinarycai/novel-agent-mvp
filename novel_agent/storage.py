@@ -84,6 +84,19 @@ def get_novel(
     return _row_to_novel(row) if row else None
 
 
+def list_novels(db_path: str | Path = DEFAULT_DB_PATH) -> list[NovelProfile]:
+    """Return all novel profiles."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM novels
+            ORDER BY novel_id
+            """
+        ).fetchall()
+    return [_row_to_novel(row) for row in rows]
+
+
 def save_chapter(chapter: Chapter, db_path: str | Path = DEFAULT_DB_PATH) -> Chapter:
     """Create or update a chapter, including outline, content, and summary."""
     init_db(db_path)
@@ -152,6 +165,23 @@ def get_recent_chapters(
             LIMIT ?
             """,
             (novel_id, limit),
+        ).fetchall()
+    return [_row_to_chapter(row) for row in rows]
+
+
+def get_chapters(
+    novel_id: str, db_path: str | Path = DEFAULT_DB_PATH
+) -> list[Chapter]:
+    """Return all chapters for a novel, ordered by chapter number."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM chapters
+            WHERE novel_id = ?
+            ORDER BY chapter_number
+            """,
+            (novel_id,),
         ).fetchall()
     return [_row_to_chapter(row) for row in rows]
 

@@ -48,8 +48,8 @@ def check_character_location_conflicts(
                 {
                     "type": "location_conflict",
                     "message": (
-                        f"{character} appears in multiple locations at "
-                        f"{time_point}: {', '.join(ordered_locations)}."
+                        f"{character} 在同一时间点 {time_point} 出现在多个地点："
+                        f"{'、'.join(ordered_locations)}。"
                     ),
                     "related_nodes": [character, *ordered_locations],
                 }
@@ -74,7 +74,7 @@ def check_dead_character_conflicts(graph: nx.MultiDiGraph) -> list[dict[str, Any
             conflicts.append(
                 {
                     "type": "dead_character_conflict",
-                    "message": f"{character} is marked dead but participates in {event}.",
+                    "message": f"{character} 已标记为死亡，但仍参与了事件 {event}。",
                     "related_nodes": [character, event],
                 }
             )
@@ -98,8 +98,8 @@ def check_knowledge_conflicts(graph: nx.MultiDiGraph) -> list[dict[str, Any]]:
                 {
                     "type": "knowledge_conflict",
                     "message": (
-                        f"{character} knows {knowledge} in chapter {acquired}, "
-                        f"before it is introduced in chapter {introduced}."
+                        f"{character} 在第 {acquired} 章知道了 {knowledge}，"
+                        f"但该信息到第 {introduced} 章才被引入。"
                     ),
                     "related_nodes": [character, knowledge],
                 }
@@ -128,8 +128,8 @@ def check_plot_thread_conflicts(graph: nx.MultiDiGraph) -> list[dict[str, Any]]:
             {
                 "type": "plot_thread_conflict",
                 "message": (
-                    f"{thread} is resolved more than once: "
-                    f"{', '.join(ordered_chapters)}."
+                    f"{thread} 被重复回收："
+                    f"{'、'.join(ordered_chapters)}。"
                 ),
                 "related_nodes": [thread, *ordered_chapters],
             }
@@ -158,8 +158,8 @@ def check_event_location_conflicts(graph: nx.MultiDiGraph) -> list[dict[str, Any
             {
                 "type": "event_location_conflict",
                 "message": (
-                    f"{event} happens in multiple locations: "
-                    f"{', '.join(ordered_locations)}."
+                    f"{event} 同时发生在多个地点："
+                    f"{'、'.join(ordered_locations)}。"
                 ),
                 "related_nodes": [event, *ordered_locations],
             }
